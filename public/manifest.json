@@ -1,0 +1,19 @@
+{
+  "name": "LeitorHQ - Quadrinhos & Mangás Online",
+  "short_name": "LeitorHQ",
+  "description": "Plataforma online para leitura de HQs e mangás em página única ou página dupla.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#f59e0b",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+
