@@ -2,8 +2,8 @@ import Link from 'next/link'
 import { Search, Sparkles, UploadCloud, Play, Compass } from 'lucide-react'
 import { Navbar } from '@/components/Navbar'
 import { SeriesCard } from '@/components/SeriesCard'
-import { SupabaseSetupBanner } from '@/components/SupabaseSetupBanner'
-import { createClient, getCurrentAuth } from '@/lib/supabase/server'
+import { getCurrentAuth } from '@/lib/auth'
+import { getSql } from '@/lib/db'
 import type { Series } from '@/types/database'
 
 interface HomePageProps {
@@ -13,16 +13,16 @@ interface HomePageProps {
   }>
 }
 
-interface ContinueReadingRow {
-  chapter_id: string
-  current_page: number
-  completed: boolean
-  updated_at: string
-  series: Series | Series[] | null
-  chapters:
-    | { id: string; chapter_number: number; title: string; page_count: number }
-    | { id: string; chapter_number: number; title: string; page_count: number }[]
-    | null
+interface SeriesWithCount extends Series {
+  chapter_count: number
+}
+
+interface RecentProgressRow extends Series {
+  rp_chapter_id: string
+  rp_current_page: number
+  rp_completed: boolean
+  ch_number: string | number
+  ch_page_count: number
 }
 
 export default async function HomePage({ searchParams }: HomePageProps) {
@@ -37,66 +37,63 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     return (
       <div className="min-h-screen flex flex-col">
         <Navbar />
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">
-          <SupabaseSetupBanner />
+        <main className="mx-auto max-w-2xl flex-1 px-4 py-16 text-center">
+          <h1 className="text-2xl font-bold text-white">Conectando ao Neon Postgres...</h1>
+          <p className="mt-2 text-sm text-zinc-400">
+            Execute <code>vercel env pull .env.local --yes</code> e <code>npm run db:migrate</code>.
+          </p>
         </main>
       </div>
     )
   }
 
-  const supabase = await createClient()
+  const sql = getSql()
+  const likePattern = `%${queryText}%`
+  const validStatus =
+    statusFilter === 'ongoing' || statusFilter === 'completed' || statusFilter === 'hiatus'
+      ? statusFilter
+      : null
 
-  let seriesQuery = supabase
-    .from('series')
-    .select('*, chapters(count)')
-    .eq('is_published', true)
-    .order('created_at', { ascending: false })
-
-  if (queryText) {
-    seriesQuery = seriesQuery.or(`title.ilike.%${queryText}%,author.ilike.%${queryText}%`)
-  }
-
-  if (statusFilter === 'ongoing' || statusFilter === 'completed' || statusFilter === 'hiatus') {
-    seriesQuery = seriesQuery.eq('status', statusFilter)
-  }
-
-  const [seriesRes, progressRes] = await Promise.all([
-    seriesQuery,
+  const [seriesRows, progressRows] = await Promise.all([
+    sql`
+      select
+        s.*,
+        (select count(*)::int from public.chapters c where c.series_id = s.id) as chapter_count
+      from public.series s
+      where s.is_published = true
+        and (${queryText === ''} or s.title ilike ${likePattern} or s.author ilike ${likePattern})
+        and (${validStatus === null} or s.status = ${validStatus})
+      order by s.created_at desc
+    `,
     userId
-      ? supabase
-          .from('reading_progress')
-          .select(
-            'chapter_id, current_page, completed, updated_at, series(*), chapters(id, chapter_number, title, page_count)'
-          )
-          .eq('user_id', userId)
-          .order('updated_at', { ascending: false })
-          .limit(6)
-      : Promise.resolve({ data: null }),
+      ? sql`
+          select distinct on (rp.series_id)
+            s.*,
+            rp.chapter_id as rp_chapter_id,
+            rp.current_page as rp_current_page,
+            rp.completed as rp_completed,
+            rp.updated_at as rp_updated_at,
+            c.chapter_number as ch_number,
+            c.page_count as ch_page_count
+          from public.reading_progress rp
+          join public.series s on s.id = rp.series_id
+          join public.chapters c on c.id = rp.chapter_id
+          where rp.user_id = ${userId}
+          order by rp.series_id, rp.updated_at desc
+        `
+      : Promise.resolve([]),
   ])
 
-  const seriesList = (seriesRes.data ?? []) as Array<Series & { chapters?: { count: number }[] }>
-  const recentProgress = ((progressRes.data ?? []) as unknown as ContinueReadingRow[])
-    .map((item) => {
-      const seriesObj = Array.isArray(item.series) ? item.series[0] : item.series
-      const chapterObj = Array.isArray(item.chapters) ? item.chapters[0] : item.chapters
-      return { ...item, seriesObj, chapterObj }
-    })
-    .filter((item) => Boolean(item.seriesObj && item.chapterObj))
-
-  const seenSeriesIds = new Set<string>()
-  const uniqueRecent = recentProgress.filter((item) => {
-    const sid = item.seriesObj!.id
-    if (seenSeriesIds.has(sid)) return false
-    seenSeriesIds.add(sid)
-    return true
-  })
+  const seriesList = seriesRows as unknown as SeriesWithCount[]
+  const recentProgress = (progressRows as unknown as (RecentProgressRow & { rp_updated_at: string })[])
+    .sort((a, b) => new Date(b.rp_updated_at).getTime() - new Date(a.rp_updated_at).getTime())
+    .slice(0, 6)
 
   return (
     <div className="min-h-screen flex flex-col">
       <Navbar />
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-12 px-4 py-8 sm:px-6">
-        {/* Hero */}
         <section className="relative overflow-hidden rounded-3xl border border-zinc-800/80 bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 p-6 sm:p-10">
           <div className="pointer-events-none absolute -right-16 -top-16 h-64 w-64 rounded-full bg-amber-500/10 blur-3xl" />
           <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
@@ -135,8 +132,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
         </section>
 
-        {/* Continuar Lendo */}
-        {uniqueRecent.length > 0 ? (
+        {recentProgress.length > 0 ? (
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xl font-bold text-white">Continuar Lendo</h2>
@@ -146,19 +142,18 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </div>
 
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-              {uniqueRecent.map((entry) => (
+              {recentProgress.map((entry) => (
                 <SeriesCard
-                  key={entry.chapter_id}
-                  series={entry.seriesObj!}
-                  hrefOverride={`/ler/${entry.chapter_id}?page=${entry.current_page}`}
-                  badgeText={`Cap. ${entry.chapterObj!.chapter_number} • Pág. ${entry.current_page}/${entry.chapterObj!.page_count || '?'}`}
+                  key={entry.rp_chapter_id}
+                  series={entry}
+                  hrefOverride={`/ler/${entry.rp_chapter_id}?page=${entry.rp_current_page}`}
+                  badgeText={`Cap. ${Number(entry.ch_number)} • Pág. ${entry.rp_current_page}/${entry.ch_page_count || '?'}`}
                 />
               ))}
             </div>
           </section>
         ) : null}
 
-        {/* Busca e Catálogo */}
         <section className="space-y-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
@@ -209,7 +204,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               <p className="mt-1 max-w-md text-sm text-zinc-400">
                 {isStaff
                   ? 'Use o painel de publicação para criar a primeira série e enviar capítulos em .CBZ, .ZIP ou pastas de imagens!'
-                  : 'Crie a primeira conta de administrador ou aguarde novos lançamentos no catálogo.'}
+                  : 'Crie a primeira conta na plataforma (ela recebe permissão de administrador automaticamente) para publicar HQs!'}
               </p>
               {isStaff ? (
                 <Link
@@ -226,7 +221,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
                 <SeriesCard
                   key={series.id}
                   series={series}
-                  chapterCount={series.chapters?.[0]?.count ?? 0}
+                  chapterCount={Number(series.chapter_count ?? 0)}
                 />
               ))}
             </div>
@@ -236,4 +231,3 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     </div>
   )
 }
-

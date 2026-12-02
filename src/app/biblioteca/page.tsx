@@ -3,24 +3,16 @@ import { redirect } from 'next/navigation'
 import { Library, Clock, Heart, BookOpen } from 'lucide-react'
 import { Navbar } from '@/components/Navbar'
 import { SeriesCard } from '@/components/SeriesCard'
-import { createClient, getCurrentAuth } from '@/lib/supabase/server'
+import { getCurrentAuth } from '@/lib/auth'
+import { getSql } from '@/lib/db'
 import type { Series } from '@/types/database'
 
-interface ProgressWithRelations {
-  chapter_id: string
-  current_page: number
-  completed: boolean
-  updated_at: string
-  series: Series | Series[] | null
-  chapters:
-    | { id: string; chapter_number: number; title: string; page_count: number }
-    | { id: string; chapter_number: number; title: string; page_count: number }[]
-    | null
-}
-
-interface FavoriteWithSeries {
-  created_at: string
-  series: Series | Series[] | null
+interface HistoryRow extends Series {
+  rp_chapter_id: string
+  rp_current_page: number
+  rp_completed: boolean
+  ch_number: string | number
+  ch_page_count: number
 }
 
 export default async function BibliotecaPage() {
@@ -32,35 +24,35 @@ export default async function BibliotecaPage() {
     redirect('/login?next=/biblioteca')
   }
 
-  const supabase = await createClient()
+  const sql = getSql()
 
-  const [progressRes, favoritesRes] = await Promise.all([
-    supabase
-      .from('reading_progress')
-      .select(
-        'chapter_id, current_page, completed, updated_at, series(*), chapters(id, chapter_number, title, page_count)'
-      )
-      .eq('user_id', userId)
-      .order('updated_at', { ascending: false })
-      .limit(18),
-    supabase
-      .from('favorites')
-      .select('created_at, series(*)')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false }),
+  const [historyRows, favoriteRows] = await Promise.all([
+    sql`
+      select
+        s.*,
+        rp.chapter_id as rp_chapter_id,
+        rp.current_page as rp_current_page,
+        rp.completed as rp_completed,
+        c.chapter_number as ch_number,
+        c.page_count as ch_page_count
+      from public.reading_progress rp
+      join public.series s on s.id = rp.series_id
+      join public.chapters c on c.id = rp.chapter_id
+      where rp.user_id = ${userId}
+      order by rp.updated_at desc
+      limit 18
+    `,
+    sql`
+      select s.*
+      from public.favorites f
+      join public.series s on s.id = f.series_id
+      where f.user_id = ${userId}
+      order by f.created_at desc
+    `,
   ])
 
-  const historyItems = ((progressRes.data ?? []) as unknown as ProgressWithRelations[])
-    .map((item) => ({
-      ...item,
-      seriesObj: Array.isArray(item.series) ? item.series[0] : item.series,
-      chapterObj: Array.isArray(item.chapters) ? item.chapters[0] : item.chapters,
-    }))
-    .filter((item) => Boolean(item.seriesObj && item.chapterObj))
-
-  const favoriteSeries = ((favoritesRes.data ?? []) as unknown as FavoriteWithSeries[])
-    .map((f) => (Array.isArray(f.series) ? f.series[0] : f.series))
-    .filter((s): s is Series => Boolean(s))
+  const historyItems = historyRows as unknown as HistoryRow[]
+  const favoriteSeries = favoriteRows as unknown as Series[]
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -74,12 +66,11 @@ export default async function BibliotecaPage() {
           <div>
             <h1 className="text-2xl font-extrabold text-white sm:text-3xl">Minha Estante</h1>
             <p className="text-sm text-zinc-400">
-              Seu histórico de capítulos lidos e suas séries favoritas salvas na nuvem
+              Seu histórico de capítulos lidos e suas séries favoritas salvas no Neon
             </p>
           </div>
         </div>
 
-        {/* Histórico recente */}
         <section className="space-y-4">
           <div className="flex items-center gap-2">
             <Clock className="h-5 w-5 text-amber-400" />
@@ -97,13 +88,13 @@ export default async function BibliotecaPage() {
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
               {historyItems.map((entry) => (
                 <SeriesCard
-                  key={entry.chapter_id}
-                  series={entry.seriesObj!}
-                  hrefOverride={`/ler/${entry.chapter_id}?page=${entry.current_page}`}
+                  key={entry.rp_chapter_id}
+                  series={entry}
+                  hrefOverride={`/ler/${entry.rp_chapter_id}?page=${entry.rp_current_page}`}
                   badgeText={
-                    entry.completed
-                      ? `Cap. ${entry.chapterObj!.chapter_number} • Concluído`
-                      : `Cap. ${entry.chapterObj!.chapter_number} • Pág. ${entry.current_page}/${entry.chapterObj!.page_count}`
+                    entry.rp_completed
+                      ? `Cap. ${Number(entry.ch_number)} • Concluído`
+                      : `Cap. ${Number(entry.ch_number)} • Pág. ${entry.rp_current_page}/${entry.ch_page_count}`
                   }
                 />
               ))}
@@ -111,7 +102,6 @@ export default async function BibliotecaPage() {
           )}
         </section>
 
-        {/* Favoritos */}
         <section className="space-y-4">
           <div className="flex items-center gap-2">
             <Heart className="h-5 w-5 text-rose-400" />
@@ -139,4 +129,3 @@ export default async function BibliotecaPage() {
     </div>
   )
 }
-

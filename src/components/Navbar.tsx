@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { BookOpen, Library, UploadCloud, LogOut, LogIn, Shield } from 'lucide-react'
-import { getCurrentAuth } from '@/lib/supabase/server'
+import { getCurrentAuth } from '@/lib/auth'
 import { signOutAction } from '@/app/auth/actions'
 
 export async function Navbar() {
@@ -112,4 +112,3 @@ export async function Navbar() {
     </header>
   )
 }
-

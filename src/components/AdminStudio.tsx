@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useTransition } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { uploadPresigned } from '@vercel/blob/client'
 import {
   FileArchive,
   FolderOpen,
@@ -15,14 +16,18 @@ import {
   BookPlus,
   UploadCloud,
 } from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
 import {
   extractPagesFromArchive,
   extractPagesFromImageFiles,
   revokeExtractedPreviews,
   type ExtractedComicPage,
 } from '@/lib/cbz'
-import { revalidateAfterPublishAction, updateUserRoleAction } from '@/app/admin/actions'
+import {
+  createDraftChapterAction,
+  createSeriesAction,
+  finalizeChapterPagesAction,
+  updateUserRoleAction,
+} from '@/app/admin/actions'
 import type { Profile, ReadingDirection, Series, SeriesStatus, UserRole } from '@/types/database'
 
 interface AdminStudioProps {
@@ -113,23 +118,17 @@ export function AdminStudio({
 
     setSeriesSaving(true)
     try {
-      const supabase = createClient()
       let coverPath: string | null = null
 
       if (coverFile) {
         const ext = coverFile.name.split('.').pop()?.toLowerCase() || 'jpg'
-        coverPath = `${finalSlug}/cover-${Date.now()}.${ext}`
-        const { error: uploadErr } = await supabase.storage
-          .from('covers')
-          .upload(coverPath, coverFile, {
-            cacheControl: '3600',
-            upsert: true,
-            contentType: coverFile.type || 'image/jpeg',
-          })
-
-        if (uploadErr) {
-          throw new Error(`Falha ao enviar capa: ${uploadErr.message}`)
-        }
+        const blobPathname = `covers/${finalSlug}/cover-${Date.now()}.${ext}`
+        const uploaded = await uploadPresigned(blobPathname, coverFile, {
+          access: 'private',
+          handleUploadUrl: '/api/blob/upload',
+          contentType: coverFile.type || 'image/jpeg',
+        })
+        coverPath = uploaded.pathname
       }
 
       const genres = genresText
@@ -137,29 +136,23 @@ export function AdminStudio({
         .map((g) => g.trim())
         .filter(Boolean)
 
-      const { data: created, error: insertErr } = await supabase
-        .from('series')
-        .insert({
-          slug: finalSlug,
-          title: title.trim(),
-          synopsis: synopsis.trim(),
-          author: author.trim(),
-          artist: artist.trim(),
-          status,
-          reading_direction: readingDirection,
-          genres,
-          cover_path: coverPath,
-          is_published: true,
-          created_by: userId,
-        })
-        .select('*')
-        .single()
+      const res = await createSeriesAction({
+        slug: finalSlug,
+        title: title.trim(),
+        synopsis: synopsis.trim(),
+        author: author.trim(),
+        artist: artist.trim(),
+        status,
+        readingDirection,
+        genres,
+        coverPath,
+      })
 
-      if (insertErr || !created) {
-        throw new Error(insertErr?.message ?? 'Erro ao salvar série.')
+      if (res.error || !res.series) {
+        throw new Error(res.error ?? 'Erro ao salvar série.')
       }
 
-      const typedSeries = created as Series
+      const typedSeries = res.series
       setSeriesList((prev) => [typedSeries, ...prev])
       setSelectedSeriesId(typedSeries.id)
       setTitle('')
@@ -170,7 +163,6 @@ export function AdminStudio({
       setSynopsis('')
       setCoverFile(null)
 
-      await revalidateAfterPublishAction(typedSeries.slug)
       setSeriesFeedback({
         type: 'ok',
         text: `Série "${typedSeries.title}" criada! Agora você já pode enviar capítulos para ela.`,
@@ -264,44 +256,31 @@ export function AdminStudio({
 
     setUploading(true)
     setUploadedCount(0)
-    setUploadStep('Criando registro do capítulo...')
-
-    const supabase = createClient()
+    setUploadStep('Criando registro do capítulo no Neon...')
 
     try {
-      const { data: chapterRow, error: chErr } = await supabase
-        .from('chapters')
-        .insert({
-          series_id: selectedSeriesId,
-          chapter_number: parsedNumber,
-          title: chapterTitle.trim(),
-          page_count: extractedPages.length,
-          created_by: userId,
-        })
-        .select('*')
-        .single()
+      const draftRes = await createDraftChapterAction({
+        seriesId: selectedSeriesId,
+        chapterNumber: parsedNumber,
+        title: chapterTitle.trim(),
+        pageCount: extractedPages.length,
+      })
 
-      if (chErr || !chapterRow) {
-        throw new Error(
-          chErr?.message.includes('duplicate key')
-            ? `O capítulo ${parsedNumber} já existe nesta série.`
-            : chErr?.message ?? 'Erro ao criar capítulo.'
-        )
+      if (draftRes.error || !draftRes.chapterId) {
+        throw new Error(draftRes.error ?? 'Erro ao criar capítulo.')
       }
 
-      const chapterId = chapterRow.id as string
+      const chapterId = draftRes.chapterId
       const total = extractedPages.length
-      setUploadStep(`Enviando páginas para a nuvem (0/${total})...`)
+      setUploadStep(`Enviando páginas para o Vercel Blob (0/${total})...`)
 
       const pageRecords: {
-        chapter_id: string
-        page_number: number
-        image_path: string
+        pageNumber: number
+        imagePath: string
         width: number | null
         height: number | null
       }[] = new Array(total)
 
-      // Upload concorrente em lotes de 4 páginas por vez
       let nextIndex = 0
       let finished = 0
       const concurrency = 4
@@ -311,31 +290,24 @@ export function AdminStudio({
           const idx = nextIndex++
           const page = extractedPages[idx]
           const padded = String(page.pageNumber).padStart(4, '0')
-          const storagePath = `${selectedSeriesId}/${chapterId}/${padded}.${page.extension}`
+          const blobPathname = `pages/${selectedSeriesId}/${chapterId}/${padded}.${page.extension}`
 
-          const { error: storageErr } = await supabase.storage
-            .from('pages')
-            .upload(storagePath, page.blob, {
-              cacheControl: '31536000',
-              upsert: true,
-              contentType: page.mimeType,
-            })
-
-          if (storageErr) {
-            throw new Error(`Falha na página ${page.pageNumber}: ${storageErr.message}`)
-          }
+          const uploaded = await uploadPresigned(blobPathname, page.blob, {
+            access: 'private',
+            handleUploadUrl: '/api/blob/upload',
+            contentType: page.mimeType,
+          })
 
           pageRecords[idx] = {
-            chapter_id: chapterId,
-            page_number: page.pageNumber,
-            image_path: storagePath,
+            pageNumber: page.pageNumber,
+            imagePath: uploaded.pathname,
             width: page.width,
             height: page.height,
           }
 
           finished += 1
           setUploadedCount(finished)
-          setUploadStep(`Enviando páginas para a nuvem (${finished}/${total})...`)
+          setUploadStep(`Enviando páginas para o Vercel Blob (${finished}/${total})...`)
         }
       }
 
@@ -343,14 +315,17 @@ export function AdminStudio({
         Array.from({ length: Math.min(concurrency, total) }, () => worker())
       )
 
-      setUploadStep('Salvando índice de páginas no banco de dados...')
-      const { error: pagesErr } = await supabase.from('chapter_pages').insert(pageRecords)
-      if (pagesErr) {
-        throw new Error(`Erro ao registrar páginas: ${pagesErr.message}`)
-      }
-
+      setUploadStep('Salvando índice de páginas no banco Neon...')
       const targetSeries = seriesList.find((s) => s.id === selectedSeriesId)
-      await revalidateAfterPublishAction(targetSeries?.slug)
+      const finalizeRes = await finalizeChapterPagesAction({
+        chapterId,
+        seriesSlug: targetSeries?.slug,
+        pages: pageRecords,
+      })
+
+      if (finalizeRes.error) {
+        throw new Error(finalizeRes.error)
+      }
 
       revokeExtractedPreviews(extractedPages)
       setExtractedPages([])
@@ -381,7 +356,6 @@ export function AdminStudio({
 
   return (
     <div className="space-y-8">
-      {/* Navegação por abas */}
       <div className="flex flex-wrap gap-2 border-b border-zinc-800 pb-4">
         <button
           type="button"
@@ -434,7 +408,7 @@ export function AdminStudio({
           <div>
             <h2 className="text-xl font-bold text-white">Publicar Novo Capítulo / Edição</h2>
             <p className="mt-1 text-sm text-zinc-400">
-              Envie um arquivo <code>.cbz</code> / <code>.zip</code> ou selecione uma pasta de imagens (JPG, PNG, WebP). As páginas são ordenadas automaticamente!
+              Envie um arquivo <code>.cbz</code> / <code>.zip</code> ou selecione uma pasta de imagens (JPG, PNG, WebP). As páginas são enviadas direto ao Vercel Blob!
             </p>
           </div>
 
@@ -520,7 +494,6 @@ export function AdminStudio({
             </div>
           </div>
 
-          {/* Seletores de arquivo CBZ / Imagens / Pasta */}
           <div className="grid gap-4 md:grid-cols-3">
             <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/70 p-6 text-center transition hover:border-amber-500 hover:bg-zinc-900">
               <FileArchive className="h-8 w-8 text-amber-400" />
@@ -836,13 +809,13 @@ export function AdminStudio({
               >
                 <div>
                   <p className="font-semibold text-zinc-100">
-                    {p.display_name || 'Sem nome'}{' '}
+                    {p.display_name || p.email}{' '}
                     {p.id === userId ? (
                       <span className="text-xs text-amber-400">(você)</span>
                     ) : null}
                   </p>
                   <p className="text-xs text-zinc-500">
-                    Desde {new Date(p.created_at).toLocaleDateString('pt-BR')}
+                    {p.email} • Desde {new Date(p.created_at).toLocaleDateString('pt-BR')}
                   </p>
                 </div>
 

@@ -2,8 +2,6 @@ import Link from 'next/link'
 import { BookOpen, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { signInAction } from '@/app/auth/actions'
 import { Navbar } from '@/components/Navbar'
-import { getSupabaseConfig } from '@/lib/supabase/env'
-import { SupabaseSetupBanner } from '@/components/SupabaseSetupBanner'
 
 interface LoginPageProps {
   searchParams: Promise<{
@@ -15,7 +13,6 @@ interface LoginPageProps {
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams
-  const { isConfigured } = getSupabaseConfig()
   const nextPath = params.next ?? '/'
 
   return (
@@ -24,8 +21,6 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
       <main className="flex flex-1 items-center justify-center px-4 py-12">
         <div className="w-full max-w-md space-y-6">
-          {!isConfigured ? <SupabaseSetupBanner /> : null}
-
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-8 shadow-2xl">
             <div className="mb-6 flex flex-col items-center text-center">
               <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500 text-zinc-950 shadow-lg shadow-amber-500/20">
@@ -107,4 +102,3 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     </div>
   )
 }
-

@@ -1,6 +1,8 @@
 import { notFound, redirect } from 'next/navigation'
 import { ComicReader, type ReaderPageItem } from '@/components/ComicReader'
-import { createClient, getCurrentAuth } from '@/lib/supabase/server'
+import { getCurrentAuth } from '@/lib/auth'
+import { getSql } from '@/lib/db'
+import { presignChapterPageUrls } from '@/lib/blob'
 import type { Chapter, ChapterPage, Series } from '@/types/database'
 
 interface ReaderPageProps {
@@ -20,80 +22,72 @@ export default async function ReaderPage({ params, searchParams }: ReaderPagePro
     redirect(`/login?next=${encodeURIComponent(`/ler/${chapterId}`)}`)
   }
 
-  const supabase = await createClient()
+  const sql = getSql()
 
-  const { data: rawChapter } = await supabase
-    .from('chapters')
-    .select('*, series(*)')
-    .eq('id', chapterId)
-    .maybeSingle()
+  const chapterRows = await sql`
+    select * from public.chapters
+    where id = ${chapterId}::uuid
+    limit 1
+  `
+  if (chapterRows.length === 0) notFound()
+  const rawChapter = chapterRows[0] as unknown as Chapter
 
-  if (!rawChapter) notFound()
+  const seriesRows = await sql`
+    select * from public.series
+    where id = ${rawChapter.series_id}::uuid
+    limit 1
+  `
+  if (seriesRows.length === 0) notFound()
+  const series = seriesRows[0] as unknown as Series
 
-  const seriesData = Array.isArray(rawChapter.series)
-    ? rawChapter.series[0]
-    : rawChapter.series
-
-  if (!seriesData) notFound()
-
-  const series = seriesData as Series
   const chapter: Chapter = {
-    id: rawChapter.id,
-    series_id: rawChapter.series_id,
+    ...rawChapter,
     chapter_number: Number(rawChapter.chapter_number),
-    title: rawChapter.title,
-    page_count: rawChapter.page_count,
-    created_by: rawChapter.created_by,
-    created_at: rawChapter.created_at,
   }
 
-  const [pagesRes, siblingsRes, progressRes] = await Promise.all([
-    supabase
-      .from('chapter_pages')
-      .select('*')
-      .eq('chapter_id', chapter.id)
-      .order('page_number', { ascending: true }),
-    supabase
-      .from('chapters')
-      .select('id, chapter_number, title')
-      .eq('series_id', series.id)
-      .order('chapter_number', { ascending: true }),
-    supabase
-      .from('reading_progress')
-      .select('current_page')
-      .eq('user_id', userId)
-      .eq('chapter_id', chapter.id)
-      .maybeSingle(),
+  const [pagesRows, siblingsRows, progressRows] = await Promise.all([
+    sql`
+      select * from public.chapter_pages
+      where chapter_id = ${chapter.id}::uuid
+      order by page_number asc
+    `,
+    sql`
+      select id, chapter_number, title
+      from public.chapters
+      where series_id = ${series.id}::uuid
+      order by chapter_number asc
+    `,
+    sql`
+      select current_page
+      from public.reading_progress
+      where user_id = ${userId} and chapter_id = ${chapter.id}::uuid
+      limit 1
+    `,
   ])
 
-  const dbPages = (pagesRes.data ?? []) as ChapterPage[]
-  const allChapters = (siblingsRes.data ?? []).map((c) => ({
-    id: c.id as string,
-    chapter_number: Number(c.chapter_number),
-    title: (c.title as string) ?? '',
+  const dbPages = pagesRows as unknown as ChapterPage[]
+  const allChapters = (siblingsRows as unknown as { id: string; chapter_number: string | number; title: string }[]).map(
+    (c) => ({
+      id: c.id,
+      chapter_number: Number(c.chapter_number),
+      title: c.title ?? '',
+    })
+  )
+
+  const presignedUrls = await presignChapterPageUrls(dbPages.map((p) => p.image_path))
+  const signedPages: ReaderPageItem[] = dbPages.map((p, idx) => ({
+    pageNumber: p.page_number,
+    signedUrl: presignedUrls[idx] ?? '',
+    width: p.width,
+    height: p.height,
   }))
 
-  let signedPages: ReaderPageItem[] = []
-  if (dbPages.length > 0) {
-    const paths = dbPages.map((p) => p.image_path)
-    const { data: signedData } = await supabase.storage
-      .from('pages')
-      .createSignedUrls(paths, 7200)
-
-    signedPages = dbPages
-      .map((p, idx) => ({
-        pageNumber: p.page_number,
-        signedUrl: signedData?.[idx]?.signedUrl ?? '',
-        width: p.width,
-        height: p.height,
-      }))
-      .filter((p) => Boolean(p.signedUrl))
-  }
-
   const requestedPage = query.page ? Number(query.page) : NaN
-  const initialPage = Number.isFinite(requestedPage) && requestedPage >= 1
-    ? Math.floor(requestedPage)
-    : progressRes.data?.current_page ?? 1
+  const savedPage = (progressRows[0] as { current_page?: number } | undefined)?.current_page
+  const initialPage =
+    Number.isFinite(requestedPage) && requestedPage >= 1
+      ? Math.floor(requestedPage)
+      : savedPage ?? 1
 
   return (
     <ComicReader
@@ -105,4 +99,3 @@ export default async function ReaderPage({ params, searchParams }: ReaderPagePro
     />
   )
 }
-

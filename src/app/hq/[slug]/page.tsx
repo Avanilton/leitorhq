@@ -3,8 +3,9 @@ import { notFound } from 'next/navigation'
 import { BookOpen, Play, CheckCircle2, Clock, UploadCloud, ArrowLeft } from 'lucide-react'
 import { Navbar } from '@/components/Navbar'
 import { FavoriteButton } from '@/components/FavoriteButton'
-import { createClient, getCurrentAuth } from '@/lib/supabase/server'
-import { getCoverPublicUrl } from '@/lib/supabase/env'
+import { getCurrentAuth } from '@/lib/auth'
+import { getSql } from '@/lib/db'
+import { getCoverUrl } from '@/lib/blob'
 import type { Chapter, ReadingProgress, Series } from '@/types/database'
 
 interface SeriesDetailPageProps {
@@ -16,43 +17,49 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
   const { userId, profile, isConfigured } = await getCurrentAuth()
   if (!isConfigured) notFound()
 
-  const supabase = await createClient()
-  const { data: rawSeries } = await supabase
-    .from('series')
-    .select('*')
-    .eq('slug', slug)
-    .maybeSingle()
+  const sql = getSql()
+  const seriesRows = await sql`
+    select * from public.series
+    where slug = ${slug}
+    limit 1
+  `
 
-  if (!rawSeries) notFound()
-  const series = rawSeries as Series
+  if (seriesRows.length === 0) notFound()
+  const series = seriesRows[0] as unknown as Series
+  const isStaff = profile?.role === 'admin' || profile?.role === 'uploader'
 
-  const [chaptersRes, favoriteRes, progressRes] = await Promise.all([
-    supabase
-      .from('chapters')
-      .select('*')
-      .eq('series_id', series.id)
-      .order('chapter_number', { ascending: true }),
+  if (!series.is_published && !isStaff) {
+    notFound()
+  }
+
+  const [chaptersRows, favoriteRows, progressRows] = await Promise.all([
+    sql`
+      select * from public.chapters
+      where series_id = ${series.id}::uuid
+      order by chapter_number asc
+    `,
     userId
-      ? supabase
-          .from('favorites')
-          .select('series_id')
-          .eq('user_id', userId)
-          .eq('series_id', series.id)
-          .maybeSingle()
-      : Promise.resolve({ data: null }),
+      ? sql`
+          select series_id from public.favorites
+          where user_id = ${userId} and series_id = ${series.id}::uuid
+          limit 1
+        `
+      : Promise.resolve([]),
     userId
-      ? supabase
-          .from('reading_progress')
-          .select('*')
-          .eq('user_id', userId)
-          .eq('series_id', series.id)
-          .order('updated_at', { ascending: false })
-      : Promise.resolve({ data: null }),
+      ? sql`
+          select * from public.reading_progress
+          where user_id = ${userId} and series_id = ${series.id}::uuid
+          order by updated_at desc
+        `
+      : Promise.resolve([]),
   ])
 
-  const chapters = (chaptersRes.data ?? []) as Chapter[]
-  const isFavorited = Boolean(favoriteRes.data)
-  const progressList = (progressRes.data ?? []) as ReadingProgress[]
+  const chapters = (chaptersRows as unknown as Chapter[]).map((c) => ({
+    ...c,
+    chapter_number: Number(c.chapter_number),
+  }))
+  const isFavorited = favoriteRows.length > 0
+  const progressList = progressRows as unknown as ReadingProgress[]
   const progressMap = new Map<string, ReadingProgress>(
     progressList.map((p) => [p.chapter_id, p])
   )
@@ -63,8 +70,7 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
     ? chapters.find((c) => c.id === latestProgress.chapter_id) ?? firstChapter
     : firstChapter
 
-  const coverUrl = getCoverPublicUrl(series.cover_path)
-  const isStaff = profile?.role === 'admin' || profile?.role === 'uploader'
+  const coverUrl = getCoverUrl(series.cover_path)
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -79,7 +85,6 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
           Voltar ao Catálogo
         </Link>
 
-        {/* Cabeçalho da Série */}
         <section className="flex flex-col gap-8 rounded-3xl border border-zinc-800/80 bg-zinc-900/50 p-6 sm:flex-row sm:p-8">
           <div className="mx-auto w-48 shrink-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl sm:mx-0 sm:w-56">
             <div className="aspect-[2/3] w-full">
@@ -100,7 +105,7 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
                 <span className="rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300">
                   {series.reading_direction === 'rtl' ? 'Mangá • Direita → Esquerda' : 'HQ • Esquerda → Direita'}
                 </span>
-                {series.genres.map((genre) => (
+                {series.genres?.map((genre) => (
                   <span
                     key={genre}
                     className="rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs text-zinc-300"
@@ -169,7 +174,6 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
           </div>
         </section>
 
-        {/* Lista de Capítulos */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-bold text-white">
@@ -244,4 +248,3 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
     </div>
   )
 }
-

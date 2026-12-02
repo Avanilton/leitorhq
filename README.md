@@ -1,34 +1,27 @@
 # LeitorHQ — Plataforma Online de Quadrinhos e Mangás
 
-Aplicação web/PWA construída com **Next.js 16 (App Router) + Supabase (Auth, PostgreSQL e Storage)** para leitura de HQs e mangás em **Página Única** ou **Página Dupla lado a lado**.
+Aplicação web/PWA construída com **Next.js 16 (App Router) + Neon Postgres + Better Auth + Vercel Blob** para leitura de HQs e mangás em **Página Única** ou **Página Dupla lado a lado**.
 
-## Funcionalidades
-- **Supabase Auth + Rotas Protegidas (`src/proxy.ts`)**: Login, cadastro, confirmação de sessão via cookies SSR (`@supabase/ssr`) e proteção automática das rotas `/biblioteca`, `/admin` e `/ler/[chapterId]`.
-- **Catálogo Compartilhado de Séries e Capítulos**: Busca por título/autor, filtro por status, página dedicada da obra e favoritos.
-- **Estúdio de Publicação (`/admin`)**:
-  - Extração automática no navegador de arquivos **`.cbz` / `.zip`** (via `fflate`) ou upload de **pastas e múltiplas imagens** (`JPG`, `PNG`, `WebP`) com ordenação natural (`1, 2, ..., 10`).
-  - Upload concorrente direto para o Supabase Storage com barra de progresso em tempo real.
-  - Gestão de permissões de usuários (`reader`, `uploader`, `admin`) — **a primeira conta criada no site recebe automaticamente o cargo `admin`**.
-- **Leitor Interativo (`/ler/[chapterId]`)**:
-  - Alternância instantânea entre **1 Página** e **2 Páginas lado a lado** (com opção de **Capa Isolada** na página 1 e detecção automática de páginas horizontais duplas).
-  - Suporte a sentido ocidental (`E → D`) e mangá (`D → E`), zoom, tela cheia e atalhos de teclado (`←`, `→`, `Espaço`, `D`, `F`, `H`).
-  - Salvamento automático da última página lida no banco de dados.
+## Stack
+- **Frontend & Backend:** Next.js 16.5 (App Router, Server Actions, `src/proxy.ts`) + Tailwind CSS 4
+- **Banco de Dados:** **Neon Postgres** (`@neondatabase/serverless` + `pg` com `attachDatabasePool` do `@vercel/functions`)
+- **Autenticação:** **Better Auth** (`better-auth` salvo direto no banco Neon; **a 1ª conta cadastrada recebe cargo `admin` automaticamente**)
+- **Armazenamento de Arquivos:** **Vercel Blob** (`@vercel/blob` com store privado em `gru1`, upload presigned direto do navegador e URLs assinadas temporárias)
 
 ## Como rodar localmente
 
-1. **Configure as variáveis do Supabase:**
-   Copie `.env.example` para `.env.local` e preencha com os dados em **Project Settings → API** no painel do Supabase:
-   ```env
-   NEXT_PUBLIC_SUPABASE_URL=https://seu-projeto.supabase.co
-   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+1. **Baixe as variáveis de ambiente vinculadas na Vercel:**
+   ```bash
+   vercel env pull .env.local --yes
    ```
 
-2. **Crie as tabelas, políticas RLS e buckets de Storage:**
-   Abra o arquivo [`supabase/migrations/20260101000000_init_leitor_hq.sql`](./supabase/migrations/20260101000000_init_leitor_hq.sql), cole no **SQL Editor** do seu projeto Supabase e clique em **Run**.
+2. **Aplique as tabelas no banco Neon (caso ainda não tenha rodado):**
+   ```bash
+   npm run db:migrate
+   ```
 
 3. **Inicie o servidor de desenvolvimento:**
    ```bash
    npm run dev
    ```
    Acesse `http://localhost:3000`.
-

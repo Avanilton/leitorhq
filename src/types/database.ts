@@ -5,6 +5,7 @@ export type ReadingDirection = 'ltr' | 'rtl'
 export interface Profile {
   id: string
   display_name: string
+  email: string
   avatar_url: string | null
   role: UserRole
   created_at: string
@@ -60,4 +61,3 @@ export interface Favorite {
   series_id: string
   created_at: string
 }
-

@@ -3,8 +3,9 @@ import { redirect } from 'next/navigation'
 import { ShieldAlert, UploadCloud } from 'lucide-react'
 import { Navbar } from '@/components/Navbar'
 import { AdminStudio } from '@/components/AdminStudio'
-import { createClient, getCurrentAuth } from '@/lib/supabase/server'
-import type { Profile, Series } from '@/types/database'
+import { getCurrentAuth } from '@/lib/auth'
+import { getSql } from '@/lib/db'
+import type { Profile, Series, UserRole } from '@/types/database'
 
 interface AdminPageProps {
   searchParams: Promise<{ series?: string }>
@@ -22,7 +23,7 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
   }
 
   const isStaff = profile?.role === 'admin' || profile?.role === 'uploader'
-  if (!isStaff) {
+  if (!isStaff || !profile) {
     return (
       <div className="min-h-screen flex flex-col">
         <Navbar />
@@ -46,16 +47,32 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
     )
   }
 
-  const supabase = await createClient()
-  const [seriesRes, profilesRes] = await Promise.all([
-    supabase.from('series').select('*').order('created_at', { ascending: false }),
-    profile?.role === 'admin'
-      ? supabase.from('profiles').select('*').order('created_at', { ascending: true })
-      : Promise.resolve({ data: [] }),
+  const sql = getSql()
+  const [seriesRows, userRows] = await Promise.all([
+    sql`select * from public.series order by created_at desc`,
+    profile.role === 'admin'
+      ? sql`select "id", "name", "email", "image", "role", "createdAt" from "user" order by "createdAt" asc`
+      : Promise.resolve([]),
   ])
 
-  const allSeries = (seriesRes.data ?? []) as Series[]
-  const allProfiles = (profilesRes.data ?? []) as Profile[]
+  const allSeries = seriesRows as unknown as Series[]
+  const allProfiles: Profile[] = (
+    userRows as unknown as {
+      id: string
+      name: string
+      email: string
+      image: string | null
+      role: UserRole
+      createdAt: string | Date
+    }[]
+  ).map((u) => ({
+    id: u.id,
+    display_name: u.name,
+    email: u.email,
+    avatar_url: u.image,
+    role: u.role,
+    created_at: u.createdAt instanceof Date ? u.createdAt.toISOString() : String(u.createdAt),
+  }))
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -71,7 +88,7 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
               Estúdio de Publicação
             </h1>
             <p className="text-sm text-zinc-400">
-              Cadastre séries e publique capítulos em .CBZ, .ZIP ou pastas de imagens
+              Cadastre séries e publique capítulos em .CBZ, .ZIP ou pastas de imagens no Vercel Blob
             </p>
           </div>
         </div>
@@ -87,4 +104,3 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
     </div>
   )
 }
-

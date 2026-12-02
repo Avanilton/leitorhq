@@ -3,8 +3,9 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { headers } from 'next/headers'
-import { createClient } from '@/lib/supabase/server'
-import { getSupabaseConfig } from '@/lib/supabase/env'
+import { metric } from '@vercel/functions'
+import { auth } from '@/lib/auth'
+import { isDatabaseConfigured } from '@/lib/db'
 
 function sanitizeNextPath(raw: FormDataEntryValue | null): string {
   const value = typeof raw === 'string' ? raw.trim() : ''
@@ -15,9 +16,8 @@ function sanitizeNextPath(raw: FormDataEntryValue | null): string {
 }
 
 export async function signInAction(formData: FormData) {
-  const { isConfigured } = getSupabaseConfig()
-  if (!isConfigured) {
-    redirect('/login?error=' + encodeURIComponent('Configure o arquivo .env.local com as chaves do Supabase primeiro.'))
+  if (!isDatabaseConfigured()) {
+    redirect('/login?error=' + encodeURIComponent('Banco de dados Neon ainda não configurado.'))
   }
 
   const email = String(formData.get('email') ?? '').trim()
@@ -28,17 +28,23 @@ export async function signInAction(formData: FormData) {
     redirect('/login?error=' + encodeURIComponent('Preencha o e-mail e a senha.'))
   }
 
-  const supabase = await createClient()
-  const { error } = await supabase.auth.signInWithPassword({ email, password })
+  let redirectError: string | null = null
+  try {
+    await auth.api.signInEmail({
+      body: { email, password },
+      headers: await headers(),
+    })
+    metric('auth.signin', 1, { outcome: 'success' })
+  } catch (err) {
+    metric('auth.signin', 1, { outcome: 'error' })
+    const msg = err instanceof Error ? err.message : 'Credenciais inválidas'
+    redirectError = msg.toLowerCase().includes('invalid')
+      ? 'E-mail ou senha incorretos.'
+      : msg
+  }
 
-  if (error) {
-    const message =
-      error.message.includes('Invalid login credentials')
-        ? 'E-mail ou senha incorretos.'
-        : error.message.includes('Email not confirmed')
-          ? 'Confirme seu e-mail antes de entrar (verifique sua caixa de entrada).'
-          : error.message
-    redirect(`/login?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(message)}`)
+  if (redirectError) {
+    redirect(`/login?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(redirectError)}`)
   }
 
   revalidatePath('/', 'layout')
@@ -46,9 +52,8 @@ export async function signInAction(formData: FormData) {
 }
 
 export async function signUpAction(formData: FormData) {
-  const { isConfigured } = getSupabaseConfig()
-  if (!isConfigured) {
-    redirect('/cadastro?error=' + encodeURIComponent('Configure o arquivo .env.local com as chaves do Supabase primeiro.'))
+  if (!isDatabaseConfigured()) {
+    redirect('/cadastro?error=' + encodeURIComponent('Banco de dados Neon ainda não configurado.'))
   }
 
   const displayName = String(formData.get('display_name') ?? '').trim()
@@ -63,41 +68,43 @@ export async function signUpAction(formData: FormData) {
     )
   }
 
-  const headerStore = await headers()
-  const origin = headerStore.get('origin') ?? 'http://localhost:3000'
-
-  const supabase = await createClient()
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { display_name: displayName },
-      emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-    },
-  })
-
-  if (error) {
-    redirect(`/cadastro?error=${encodeURIComponent(error.message)}`)
+  let redirectError: string | null = null
+  try {
+    await auth.api.signUpEmail({
+      body: {
+        name: displayName,
+        email,
+        password,
+      },
+      headers: await headers(),
+    })
+    metric('auth.signup', 1, { outcome: 'success' })
+  } catch (err) {
+    metric('auth.signup', 1, { outcome: 'error' })
+    const msg = err instanceof Error ? err.message : 'Erro ao criar conta'
+    redirectError = msg.toLowerCase().includes('already exists')
+      ? 'Este e-mail já está cadastrado.'
+      : msg
   }
 
-  if (data.session) {
-    revalidatePath('/', 'layout')
-    redirect(nextPath)
+  if (redirectError) {
+    redirect(`/cadastro?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(redirectError)}`)
   }
 
-  redirect(
-    '/login?message=' +
-      encodeURIComponent('Conta criada! Verifique seu e-mail para confirmar o acesso (ou desative Confirm Email no Supabase Auth para login direto).')
-  )
+  revalidatePath('/', 'layout')
+  redirect(nextPath)
 }
 
 export async function signOutAction() {
-  const { isConfigured } = getSupabaseConfig()
-  if (isConfigured) {
-    const supabase = await createClient()
-    await supabase.auth.signOut()
+  if (isDatabaseConfigured()) {
+    try {
+      await auth.api.signOut({
+        headers: await headers(),
+      })
+    } catch {
+      // ignora sessão já expirada
+    }
   }
   revalidatePath('/', 'layout')
   redirect('/login')
 }
-

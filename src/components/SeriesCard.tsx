@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { BookOpen } from 'lucide-react'
-import { getCoverPublicUrl } from '@/lib/supabase/env'
+import { getCoverUrl } from '@/lib/blob'
 import type { Series } from '@/types/database'
 
 interface SeriesCardProps {
@@ -17,7 +17,7 @@ const STATUS_LABELS: Record<Series['status'], { label: string; color: string }> 
 }
 
 export function SeriesCard({ series, chapterCount, badgeText, hrefOverride }: SeriesCardProps) {
-  const coverUrl = getCoverPublicUrl(series.cover_path)
+  const coverUrl = getCoverUrl(series.cover_path)
   const statusInfo = STATUS_LABELS[series.status]
 
   return (
@@ -74,7 +74,7 @@ export function SeriesCard({ series, chapterCount, badgeText, hrefOverride }: Se
                 ? 'Mangá (D→E)'
                 : 'HQ (E→D)'}
           </span>
-          {series.genres[0] ? (
+          {series.genres?.[0] ? (
             <span className="truncate rounded-md bg-zinc-800/80 px-2 py-0.5 text-[11px] text-zinc-300">
               {series.genres[0]}
             </span>
@@ -84,4 +84,3 @@ export function SeriesCard({ series, chapterCount, badgeText, hrefOverride }: Se
     </Link>
   )
 }
-
