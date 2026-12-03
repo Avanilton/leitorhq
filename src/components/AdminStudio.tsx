@@ -15,6 +15,12 @@ import {
   Users,
   BookPlus,
   UploadCloud,
+  Settings2,
+  Trash2,
+  Save,
+  ExternalLink,
+  Pencil,
+  BookOpen,
 } from 'lucide-react'
 import {
   extractPagesFromArchive,
@@ -22,19 +28,32 @@ import {
   revokeExtractedPreviews,
   type ExtractedComicPage,
 } from '@/lib/cbz'
+import { getCoverUrl } from '@/lib/blob'
 import {
   createDraftChapterAction,
   createSeriesAction,
+  deleteChapterAction,
+  deleteSeriesAction,
   finalizeChapterPagesAction,
+  updateSeriesAction,
   updateUserRoleAction,
 } from '@/app/admin/actions'
-import type { Profile, ReadingDirection, Series, SeriesStatus, UserRole } from '@/types/database'
+import type {
+  Chapter,
+  Profile,
+  ReadingDirection,
+  Series,
+  SeriesStatus,
+  UserRole,
+} from '@/types/database'
 
 interface AdminStudioProps {
   userId: string
   userRole: UserRole
   initialSeries: Series[]
+  initialChapters: Chapter[]
   preselectedSeriesId?: string
+  initialTab?: string
   profiles: Profile[]
 }
 
@@ -51,20 +70,81 @@ export function AdminStudio({
   userId,
   userRole,
   initialSeries,
+  initialChapters,
   preselectedSeriesId,
+  initialTab,
   profiles,
 }: AdminStudioProps) {
   const router = useRouter()
-  const [activeTab, setActiveTab] = useState<'chapter' | 'series' | 'users'>(
-    initialSeries.length === 0 ? 'series' : 'chapter'
-  )
+  const [activeTab, setActiveTab] = useState<'chapter' | 'series' | 'manage' | 'users'>(() => {
+    if (initialTab === 'manage' && userRole === 'admin') return 'manage'
+    if (initialTab === 'series') return 'series'
+    if (initialTab === 'users' && userRole === 'admin') return 'users'
+    return initialSeries.length === 0 ? 'series' : 'chapter'
+  })
 
   const [seriesList, setSeriesList] = useState<Series[]>(initialSeries)
+  const [chaptersList, setChaptersList] = useState<Chapter[]>(initialChapters)
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(
     preselectedSeriesId && initialSeries.some((s) => s.id === preselectedSeriesId)
       ? preselectedSeriesId
       : initialSeries[0]?.id ?? ''
   )
+
+  // Gerenciar HQ state (Admin)
+  const [manageSeriesId, setManageSeriesId] = useState<string>(
+    preselectedSeriesId && initialSeries.some((s) => s.id === preselectedSeriesId)
+      ? preselectedSeriesId
+      : initialSeries[0]?.id ?? ''
+  )
+  const managedSeries = seriesList.find((s) => s.id === manageSeriesId) ?? null
+  const managedChapters = chaptersList.filter((c) => c.series_id === manageSeriesId)
+
+  const [editTitle, setEditTitle] = useState('')
+  const [editSlug, setEditSlug] = useState('')
+  const [editAuthor, setEditAuthor] = useState('')
+  const [editArtist, setEditArtist] = useState('')
+  const [editStatus, setEditStatus] = useState<SeriesStatus>('ongoing')
+  const [editDirection, setEditDirection] = useState<ReadingDirection>('ltr')
+  const [editIsPublished, setEditIsPublished] = useState(true)
+  const [editGenresText, setEditGenresText] = useState('')
+  const [editSynopsis, setEditSynopsis] = useState('')
+  const [editCoverFile, setEditCoverFile] = useState<File | null>(null)
+  const [removeCurrentCover, setRemoveCurrentCover] = useState(false)
+  const [manageSaving, setManageSaving] = useState(false)
+  const [deletingSeries, setDeletingSeries] = useState(false)
+  const [confirmDeleteSeries, setConfirmDeleteSeries] = useState(false)
+  const [confirmDeleteChapterId, setConfirmDeleteChapterId] = useState<string | null>(null)
+  const [deletingChapterId, setDeletingChapterId] = useState<string | null>(null)
+  const [manageFeedback, setManageFeedback] = useState<{
+    type: 'ok' | 'err'
+    text: string
+  } | null>(null)
+
+  useEffect(() => {
+    setSeriesList(initialSeries)
+  }, [initialSeries])
+
+  useEffect(() => {
+    setChaptersList(initialChapters)
+  }, [initialChapters])
+
+  useEffect(() => {
+    if (!managedSeries) return
+    setEditTitle(managedSeries.title)
+    setEditSlug(managedSeries.slug)
+    setEditAuthor(managedSeries.author ?? '')
+    setEditArtist(managedSeries.artist ?? '')
+    setEditStatus(managedSeries.status)
+    setEditDirection(managedSeries.reading_direction)
+    setEditIsPublished(managedSeries.is_published)
+    setEditGenresText((managedSeries.genres ?? []).join(', '))
+    setEditSynopsis(managedSeries.synopsis ?? '')
+    setEditCoverFile(null)
+    setRemoveCurrentCover(false)
+    setConfirmDeleteSeries(false)
+    setConfirmDeleteChapterId(null)
+  }, [managedSeries])
 
   // Nova Série state
   const [title, setTitle] = useState('')
@@ -155,6 +235,7 @@ export function AdminStudio({
       const typedSeries = res.series
       setSeriesList((prev) => [typedSeries, ...prev])
       setSelectedSeriesId(typedSeries.id)
+      setManageSeriesId(typedSeries.id)
       setTitle('')
       setSlug('')
       setAuthor('')
@@ -329,6 +410,20 @@ export function AdminStudio({
 
       revokeExtractedPreviews(extractedPages)
       setExtractedPages([])
+      setChaptersList((prev) =>
+        [
+          ...prev,
+          {
+            id: chapterId,
+            series_id: selectedSeriesId,
+            chapter_number: parsedNumber,
+            title: chapterTitle.trim(),
+            page_count: total,
+            created_by: userId,
+            created_at: new Date().toISOString(),
+          },
+        ].sort((a, b) => a.chapter_number - b.chapter_number)
+      )
       setChapterNumber(String(Math.floor(parsedNumber) + 1))
       setChapterTitle('')
       setPublishedChapterId(chapterId)
@@ -352,6 +447,141 @@ export function AdminStudio({
         router.refresh()
       }
     })
+  }
+
+  async function handleUpdateSeries(e: React.FormEvent) {
+    e.preventDefault()
+    if (!managedSeries) return
+    setManageFeedback(null)
+
+    const finalSlug = slugify(editSlug || editTitle)
+    if (!editTitle.trim() || !finalSlug) {
+      setManageFeedback({ type: 'err', text: 'Informe um título e slug válidos.' })
+      return
+    }
+
+    setManageSaving(true)
+    try {
+      let nextCoverPath: string | null | undefined = undefined
+
+      if (editCoverFile) {
+        const ext = editCoverFile.name.split('.').pop()?.toLowerCase() || 'jpg'
+        const blobPathname = `covers/${finalSlug}/cover-${Date.now()}.${ext}`
+        const uploaded = await uploadPresigned(blobPathname, editCoverFile, {
+          access: 'private',
+          handleUploadUrl: '/api/blob/upload',
+          contentType: editCoverFile.type || 'image/jpeg',
+        })
+        nextCoverPath = uploaded.pathname
+      } else if (removeCurrentCover) {
+        nextCoverPath = null
+      }
+
+      const genres = editGenresText
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean)
+
+      const res = await updateSeriesAction({
+        seriesId: managedSeries.id,
+        slug: finalSlug,
+        title: editTitle.trim(),
+        synopsis: editSynopsis.trim(),
+        author: editAuthor.trim(),
+        artist: editArtist.trim(),
+        status: editStatus,
+        readingDirection: editDirection,
+        genres,
+        coverPath: nextCoverPath,
+        isPublished: editIsPublished,
+      })
+
+      if (res.error || !res.series) {
+        throw new Error(res.error ?? 'Erro ao salvar alterações da HQ.')
+      }
+
+      const updatedSeries = res.series
+      setSeriesList((prev) =>
+        prev.map((s) => (s.id === updatedSeries.id ? updatedSeries : s))
+      )
+      setEditCoverFile(null)
+      setRemoveCurrentCover(false)
+      setManageFeedback({
+        type: 'ok',
+        text: `HQ "${updatedSeries.title}" atualizada com sucesso!`,
+      })
+      router.refresh()
+    } catch (err) {
+      setManageFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar HQ.',
+      })
+    } finally {
+      setManageSaving(false)
+    }
+  }
+
+  async function handleDeleteSeries() {
+    if (!managedSeries) return
+    setDeletingSeries(true)
+    setManageFeedback(null)
+
+    try {
+      const deletedTitle = managedSeries.title
+      const deletedId = managedSeries.id
+      const res = await deleteSeriesAction(deletedId)
+      if (res.error) {
+        throw new Error(res.error)
+      }
+
+      const remaining = seriesList.filter((s) => s.id !== deletedId)
+      setSeriesList(remaining)
+      setChaptersList((prev) => prev.filter((c) => c.series_id !== deletedId))
+      setManageSeriesId(remaining[0]?.id ?? '')
+      if (selectedSeriesId === deletedId) {
+        setSelectedSeriesId(remaining[0]?.id ?? '')
+      }
+      setConfirmDeleteSeries(false)
+      setManageFeedback({
+        type: 'ok',
+        text: `A HQ "${deletedTitle}" e todos os seus capítulos/páginas foram excluídos permanentemente.`,
+      })
+      router.refresh()
+    } catch (err) {
+      setManageFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao excluir HQ.',
+      })
+    } finally {
+      setDeletingSeries(false)
+    }
+  }
+
+  async function handleDeleteChapterFromManage(chapterId: string) {
+    setDeletingChapterId(chapterId)
+    setManageFeedback(null)
+
+    try {
+      const res = await deleteChapterAction(chapterId)
+      if (res.error) {
+        throw new Error(res.error)
+      }
+
+      setChaptersList((prev) => prev.filter((c) => c.id !== chapterId))
+      setConfirmDeleteChapterId(null)
+      setManageFeedback({
+        type: 'ok',
+        text: 'Capítulo e páginas excluídos com sucesso!',
+      })
+      router.refresh()
+    } catch (err) {
+      setManageFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao excluir capítulo.',
+      })
+    } finally {
+      setDeletingChapterId(null)
+    }
   }
 
   return (
@@ -382,6 +612,21 @@ export function AdminStudio({
           <BookPlus className="h-4 w-4" />
           Nova Série de HQ
         </button>
+
+        {userRole === 'admin' ? (
+          <button
+            type="button"
+            onClick={() => setActiveTab('manage')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition cursor-pointer ${
+              activeTab === 'manage'
+                ? 'bg-amber-500 text-zinc-950'
+                : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            <Settings2 className="h-4 w-4" />
+            Gerenciar HQs & Páginas ({seriesList.length})
+          </button>
+        ) : null}
 
         {userRole === 'admin' ? (
           <button
@@ -438,12 +683,22 @@ export function AdminStudio({
                 <CheckCircle2 className="h-5 w-5 text-emerald-400" />
                 <span>Capítulo publicado com sucesso!</span>
               </div>
-              <Link
-                href={`/ler/${publishedChapterId}`}
-                className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-400"
-              >
-                Abrir no Leitor →
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                {userRole === 'admin' ? (
+                  <Link
+                    href={`/admin/capitulo/${publishedChapterId}`}
+                    className="rounded-lg border border-emerald-400/40 bg-emerald-950/60 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/60"
+                  >
+                    Editar Páginas
+                  </Link>
+                ) : null}
+                <Link
+                  href={`/ler/${publishedChapterId}`}
+                  className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-400"
+                >
+                  Abrir no Leitor →
+                </Link>
+              </div>
             </div>
           ) : null}
 
@@ -784,7 +1039,400 @@ export function AdminStudio({
         </form>
       ) : null}
 
-      {/* ABA 3: Gerenciar Usuários (Admin) */}
+      {/* ABA 3: Gerenciar HQs, Capítulos e Páginas (Admin) */}
+      {activeTab === 'manage' && userRole === 'admin' ? (
+        <div className="space-y-6">
+          {manageFeedback ? (
+            <div
+              className={`flex items-start gap-2.5 rounded-2xl border p-4 text-sm ${
+                manageFeedback.type === 'ok'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-red-500/30 bg-red-500/10 text-red-200'
+              }`}
+            >
+              {manageFeedback.type === 'ok' ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              )}
+              <span>{manageFeedback.text}</span>
+            </div>
+          ) : null}
+
+          {seriesList.length === 0 ? (
+            <div className="rounded-3xl border border-zinc-800 bg-zinc-900/60 p-8 text-center text-sm text-zinc-400">
+              Nenhuma HQ cadastrada ainda.
+            </div>
+          ) : (
+            <>
+              {/* Seleção da HQ + Ações Rápidas / Exclusão */}
+              <div className="rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8 space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
+                  <div className="flex-1 min-w-[240px]">
+                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      Selecionar HQ para Gerenciar
+                    </label>
+                    <select
+                      value={manageSeriesId}
+                      onChange={(e) => {
+                        setManageSeriesId(e.target.value)
+                        setManageFeedback(null)
+                      }}
+                      className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm font-semibold text-white outline-none focus:border-amber-500"
+                    >
+                      {seriesList.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.title} {!s.is_published ? '(Oculta)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {managedSeries ? (
+                    <div className="flex flex-wrap items-center gap-2.5 pt-4 sm:pt-5">
+                      <Link
+                        href={`/hq/${managedSeries.slug}`}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-xs font-semibold text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-300"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Ver Página da HQ
+                      </Link>
+
+                      {!confirmDeleteSeries ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSeries(true)}
+                          disabled={deletingSeries || manageSaving}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs font-semibold text-red-300 transition hover:bg-red-500/20 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Excluir HQ Inteira
+                        </button>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-red-500/50 bg-red-950/70 px-3.5 py-2">
+                          <span className="text-xs font-semibold text-red-200">
+                            Apagar &ldquo;{managedSeries.title}&rdquo; ({managedChapters.length}{' '}
+                            {managedChapters.length === 1 ? 'capítulo' : 'capítulos'})?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleDeleteSeries}
+                            disabled={deletingSeries}
+                            className="rounded-lg bg-red-500 px-3 py-1 text-xs font-bold text-white hover:bg-red-400 disabled:opacity-50 cursor-pointer"
+                          >
+                            {deletingSeries ? 'Excluindo...' : 'Sim, Excluir Tudo'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSeries(false)}
+                            disabled={deletingSeries}
+                            className="rounded-lg bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-700 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Formulário de Edição de Metadados e Capa da HQ */}
+                {managedSeries ? (
+                  <form onSubmit={handleUpdateSeries} className="space-y-5">
+                    <div className="flex flex-col gap-6 sm:flex-row">
+                      <div className="mx-auto w-32 shrink-0 sm:mx-0">
+                        <div className="aspect-[2/3] w-full overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950">
+                          {getCoverUrl(managedSeries.cover_path) && !removeCurrentCover ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={getCoverUrl(managedSeries.cover_path)!}
+                              alt={managedSeries.title}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center">
+                              <BookOpen className="h-8 w-8 text-zinc-700" />
+                            </div>
+                          )}
+                        </div>
+                        {managedSeries.cover_path ? (
+                          <label className="mt-2 flex cursor-pointer items-center justify-center gap-1.5 text-xs text-zinc-400 hover:text-red-300">
+                            <input
+                              type="checkbox"
+                              checked={removeCurrentCover}
+                              onChange={(e) => setRemoveCurrentCover(e.target.checked)}
+                              className="rounded accent-red-500"
+                            />
+                            Remover capa
+                          </label>
+                        ) : null}
+                      </div>
+
+                      <div className="flex-1 grid gap-4 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                            Título da HQ *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                            Slug da URL *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={editSlug}
+                            onChange={(e) => setEditSlug(slugify(e.target.value))}
+                            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                            Autor / Roteiro
+                          </label>
+                          <input
+                            type="text"
+                            value={editAuthor}
+                            onChange={(e) => setEditAuthor(e.target.value)}
+                            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                            Artista
+                          </label>
+                          <input
+                            type="text"
+                            value={editArtist}
+                            onChange={(e) => setEditArtist(e.target.value)}
+                            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                            Status
+                          </label>
+                          <select
+                            value={editStatus}
+                            onChange={(e) => setEditStatus(e.target.value as SeriesStatus)}
+                            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                          >
+                            <option value="ongoing">Em lançamento</option>
+                            <option value="completed">Completo</option>
+                            <option value="hiatus">Em hiato</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                            Sentido de Leitura
+                          </label>
+                          <select
+                            value={editDirection}
+                            onChange={(e) => setEditDirection(e.target.value as ReadingDirection)}
+                            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                          >
+                            <option value="ltr">Ocidental (Esquerda → Direita)</option>
+                            <option value="rtl">Mangá Oriental (Direita → Esquerda)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                          Gêneros (vírgula)
+                        </label>
+                        <input
+                          type="text"
+                          value={editGenresText}
+                          onChange={(e) => setEditGenresText(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                          Visibilidade no Catálogo
+                        </label>
+                        <select
+                          value={editIsPublished ? 'published' : 'hidden'}
+                          onChange={(e) => setEditIsPublished(e.target.value === 'published')}
+                          className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                        >
+                          <option value="published">Publicada (visível)</option>
+                          <option value="hidden">Oculta (rascunho admin)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                          Substituir Capa (opcional)
+                        </label>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => {
+                            setEditCoverFile(e.target.files?.[0] ?? null)
+                            if (e.target.files?.[0]) setRemoveCurrentCover(false)
+                          }}
+                          className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300 file:mr-2 file:rounded-lg file:border-0 file:bg-amber-500 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-zinc-950"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                        Sinopse
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={editSynopsis}
+                        onChange={(e) => setEditSynopsis(e.target.value)}
+                        className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={manageSaving}
+                      className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                    >
+                      {manageSaving ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      Salvar Dados da HQ
+                    </button>
+                  </form>
+                ) : null}
+              </div>
+
+              {/* Lista de Capítulos e Editor de Páginas da HQ */}
+              {managedSeries ? (
+                <div className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-bold text-white">
+                        Capítulos e Páginas de &ldquo;{managedSeries.title}&rdquo; (
+                        {managedChapters.length})
+                      </h3>
+                      <p className="mt-0.5 text-xs text-zinc-400">
+                        Clique em <strong>Editar / Reordenar Páginas</strong> para excluir páginas, trocar a ordem, substituir imagens ou adicionar novas páginas.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSeriesId(managedSeries.id)
+                        setActiveTab('chapter')
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      Novo Capítulo nesta HQ
+                    </button>
+                  </div>
+
+                  {managedChapters.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-950/40 p-8 text-center text-sm text-zinc-400">
+                      Esta HQ ainda não possui capítulos publicados.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-zinc-800 rounded-2xl border border-zinc-800 bg-zinc-950/60">
+                      {managedChapters.map((ch) => (
+                        <div
+                          key={ch.id}
+                          className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="rounded-lg bg-zinc-800 px-2.5 py-0.5 text-xs font-bold text-amber-400">
+                                #{ch.chapter_number}
+                              </span>
+                              <span className="truncate text-sm font-semibold text-zinc-100">
+                                {ch.title || `Capítulo ${ch.chapter_number}`}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-xs text-zinc-500">
+                              {ch.page_count} {ch.page_count === 1 ? 'página' : 'páginas'} •{' '}
+                              {new Date(ch.created_at).toLocaleDateString('pt-BR')}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link
+                              href={`/admin/capitulo/${ch.id}`}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 transition hover:bg-amber-400"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Editar / Reordenar Páginas
+                            </Link>
+
+                            <Link
+                              href={`/ler/${ch.id}`}
+                              className="rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+                            >
+                              Ler
+                            </Link>
+
+                            {confirmDeleteChapterId !== ch.id ? (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteChapterId(ch.id)}
+                                disabled={deletingChapterId === ch.id}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs font-semibold text-red-300 transition hover:bg-red-500/20 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Excluir
+                              </button>
+                            ) : (
+                              <div className="flex items-center gap-1.5 rounded-xl border border-red-500/50 bg-red-950/70 px-2.5 py-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteChapterFromManage(ch.id)}
+                                  disabled={deletingChapterId === ch.id}
+                                  className="rounded bg-red-500 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-red-400 cursor-pointer"
+                                >
+                                  {deletingChapterId === ch.id ? '...' : 'Confirmar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteChapterId(null)}
+                                  disabled={deletingChapterId === ch.id}
+                                  className="rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-700 cursor-pointer"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {/* ABA 4: Gerenciar Usuários (Admin) */}
       {activeTab === 'users' && userRole === 'admin' ? (
         <div className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8">
           <div>

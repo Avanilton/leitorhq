@@ -5,10 +5,10 @@ import { Navbar } from '@/components/Navbar'
 import { AdminStudio } from '@/components/AdminStudio'
 import { getCurrentAuth } from '@/lib/auth'
 import { getSql } from '@/lib/db'
-import type { Profile, Series, UserRole } from '@/types/database'
+import type { Chapter, Profile, Series, UserRole } from '@/types/database'
 
 interface AdminPageProps {
-  searchParams: Promise<{ series?: string }>
+  searchParams: Promise<{ series?: string; tab?: string }>
 }
 
 export default async function AdminPage({ searchParams }: AdminPageProps) {
@@ -48,14 +48,21 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
   }
 
   const sql = getSql()
-  const [seriesRows, userRows] = await Promise.all([
+  const [seriesRows, chaptersRows, userRows] = await Promise.all([
     sql`select * from public.series order by created_at desc`,
+    profile.role === 'admin'
+      ? sql`select * from public.chapters order by chapter_number asc`
+      : Promise.resolve([]),
     profile.role === 'admin'
       ? sql`select "id", "name", "email", "image", "role", "createdAt" from "user" order by "createdAt" asc`
       : Promise.resolve([]),
   ])
 
   const allSeries = seriesRows as unknown as Series[]
+  const allChapters = (chaptersRows as unknown as Chapter[]).map((c) => ({
+    ...c,
+    chapter_number: Number(c.chapter_number),
+  }))
   const allProfiles: Profile[] = (
     userRows as unknown as {
       id: string
@@ -97,7 +104,9 @@ export default async function AdminPage({ searchParams }: AdminPageProps) {
           userId={userId}
           userRole={profile.role}
           initialSeries={allSeries}
+          initialChapters={allChapters}
           preselectedSeriesId={params.series}
+          initialTab={params.tab}
           profiles={allProfiles}
         />
       </main>

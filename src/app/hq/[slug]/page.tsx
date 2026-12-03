@@ -1,8 +1,9 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { BookOpen, Play, CheckCircle2, Clock, UploadCloud, ArrowLeft } from 'lucide-react'
+import { BookOpen, Play, CheckCircle2, Clock, UploadCloud, ArrowLeft, Pencil, Settings2 } from 'lucide-react'
 import { Navbar } from '@/components/Navbar'
 import { FavoriteButton } from '@/components/FavoriteButton'
+import { DeleteChapterInlineButton, DeleteSeriesButton } from '@/components/AdminQuickActions'
 import { getCurrentAuth } from '@/lib/auth'
 import { getSql } from '@/lib/db'
 import { getCoverUrl } from '@/lib/blob'
@@ -27,6 +28,7 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
   if (seriesRows.length === 0) notFound()
   const series = seriesRows[0] as unknown as Series
   const isStaff = profile?.role === 'admin' || profile?.role === 'uploader'
+  const isAdmin = profile?.role === 'admin'
 
   if (!series.is_published && !isStaff) {
     notFound()
@@ -170,6 +172,23 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
                   Enviar Capítulo
                 </Link>
               ) : null}
+
+              {isAdmin ? (
+                <>
+                  <Link
+                    href={`/admin?tab=manage&series=${series.id}`}
+                    className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-300"
+                  >
+                    <Settings2 className="h-4 w-4" />
+                    Editar HQ
+                  </Link>
+                  <DeleteSeriesButton
+                    seriesId={series.id}
+                    seriesTitle={series.title}
+                    chapterCount={chapters.length}
+                  />
+                </>
+              ) : null}
             </div>
           </div>
         </section>
@@ -194,17 +213,17 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
             <div className="grid gap-2.5">
               {chapters.map((chapter) => {
                 const prog = progressMap.get(chapter.id)
+                const readHref =
+                  prog && !prog.completed
+                    ? `/ler/${chapter.id}?page=${prog.current_page}`
+                    : `/ler/${chapter.id}`
+
                 return (
-                  <Link
+                  <div
                     key={chapter.id}
-                    href={
-                      prog && !prog.completed
-                        ? `/ler/${chapter.id}?page=${prog.current_page}`
-                        : `/ler/${chapter.id}`
-                    }
-                    className="group flex items-center justify-between gap-4 rounded-2xl border border-zinc-800/80 bg-zinc-900/50 px-5 py-4 transition hover:border-amber-500/50 hover:bg-zinc-900"
+                    className="group flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-zinc-800/80 bg-zinc-900/50 px-5 py-4 transition hover:border-amber-500/50 hover:bg-zinc-900"
                   >
-                    <div className="min-w-0">
+                    <Link href={readHref} className="min-w-0 flex-1">
                       <div className="flex items-center gap-2.5">
                         <span className="rounded-lg bg-zinc-800 px-2.5 py-1 text-xs font-bold text-amber-400">
                           #{chapter.chapter_number}
@@ -217,9 +236,9 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
                         {chapter.page_count} páginas • Publicado em{' '}
                         {new Date(chapter.created_at).toLocaleDateString('pt-BR')}
                       </p>
-                    </div>
+                    </Link>
 
-                    <div className="flex shrink-0 items-center gap-3">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2.5">
                       {prog ? (
                         prog.completed ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300">
@@ -234,11 +253,31 @@ export default async function SeriesDetailPage({ params }: SeriesDetailPageProps
                         )
                       ) : null}
 
-                      <span className="rounded-xl bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition group-hover:bg-amber-500 group-hover:text-zinc-950">
+                      {isAdmin ? (
+                        <>
+                          <Link
+                            href={`/admin/capitulo/${chapter.id}`}
+                            title="Editar, reordenar ou excluir páginas deste capítulo"
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:border-amber-500 hover:bg-zinc-800"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Editar Páginas
+                          </Link>
+                          <DeleteChapterInlineButton
+                            chapterId={chapter.id}
+                            chapterNumber={chapter.chapter_number}
+                          />
+                        </>
+                      ) : null}
+
+                      <Link
+                        href={readHref}
+                        className="rounded-xl bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition hover:bg-amber-500 hover:text-zinc-950"
+                      >
                         Ler →
-                      </span>
+                      </Link>
                     </div>
-                  </Link>
+                  </div>
                 )
               })}
             </div>

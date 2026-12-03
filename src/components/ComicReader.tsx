@@ -16,6 +16,7 @@ import {
   ArrowLeftRight,
   Eye,
   EyeOff,
+  Pencil,
 } from 'lucide-react'
 import { saveReadingProgressAction } from '@/app/hq/actions'
 import type { Chapter, ReadingDirection, Series } from '@/types/database'
@@ -33,6 +34,7 @@ interface ComicReaderProps {
   allChapters: Pick<Chapter, 'id' | 'chapter_number' | 'title'>[]
   pages: ReaderPageItem[]
   initialPage: number
+  isAdmin?: boolean
 }
 
 type ViewMode = 'single' | 'double'
@@ -88,6 +90,7 @@ export function ComicReader({
   allChapters,
   pages,
   initialPage,
+  isAdmin = false,
 }: ComicReaderProps) {
   const router = useRouter()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -411,6 +414,17 @@ export function ComicReader({
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
               </div>
+
+              {isAdmin ? (
+                <Link
+                  href={`/admin/capitulo/${chapter.id}`}
+                  title="Editar, reordenar ou excluir páginas deste capítulo (Admin)"
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/20"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Editar Páginas</span>
+                </Link>
+              ) : null}
 
               <button
                 type="button"

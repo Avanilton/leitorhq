@@ -14,7 +14,7 @@ export default async function ReaderPage({ params, searchParams }: ReaderPagePro
   const { chapterId } = await params
   const query = await searchParams
 
-  const { userId, isConfigured } = await getCurrentAuth()
+  const { userId, profile, isConfigured } = await getCurrentAuth()
   if (!isConfigured) {
     redirect('/')
   }
@@ -96,6 +96,7 @@ export default async function ReaderPage({ params, searchParams }: ReaderPagePro
       allChapters={allChapters}
       pages={signedPages}
       initialPage={initialPage}
+      isAdmin={profile?.role === 'admin'}
     />
   )
 }
